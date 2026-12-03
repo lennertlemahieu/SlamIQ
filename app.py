@@ -1,18 +1,27 @@
-import os
+from database import HOSTED, run_query
+from pathlib import Path
 import streamlit as st
-import psycopg
-from dotenv import load_dotenv
 import pandas as pd
 import plotly.express as px
+from simulator import render_simulator
+from research import QUERY as RESEARCH_QUERY, render_research
 
 
-load_dotenv()
+
 
 st.set_page_config(
     page_title="SlamIQ | Tennis Analytics",
     page_icon="🎾",
     layout="wide"
 )
+
+st.html("""
+<style>
+[data-testid="stTabs"] [role="tab"] { min-height: 3rem; padding: .35rem .65rem; }
+[data-testid="stTabs"] [role="tab"] p { font-size: 1.14rem; font-weight: 650; }
+[data-testid="stSidebar"] [role="radiogroup"] label p { font-size: 1.1rem; }
+</style>
+""")
 
 st.markdown("""
     <div style="padding: 15px 0 25px 0;">
@@ -32,39 +41,45 @@ st.markdown("""
     </div>
 """, unsafe_allow_html=True)
 
-# Sidebar filters
+# Sidebar navigation and filters
 with st.sidebar:
-
     st.header("SlamIQ")
     st.caption("GRAND SLAM ANALYTICS")
-
-
+    page = st.radio("Page", ["Analytics", "Grand Slam Simulator"])
     st.divider()
-    st.subheader("Explore the data")
 
-    selected_year = st.selectbox(
-        "Year",
-        ["All years"] + list(range(2020, 2027))
-    )
+    if page == "Analytics":
+        st.subheader("Explore the data")
+        saved_filters = st.session_state.setdefault("analytics_filters", {})
 
-    selected_tournament = st.selectbox(
-        "Tournament",
-        [
-            "All Grand Slams",
-            "Australian Open",
-            "Roland Garros",
-            "Wimbledon",
-            "US Open"
-        ]
-    )
+        def analytics_filter(label, options):
+            default = options.index(saved_filters.get(label, options[0]))
+            selected = st.selectbox(label, options, index=default, key=f"analytics_{label}")
+            saved_filters[label] = selected
+            return selected
 
-    selected_surface = st.selectbox(
-        "Court surface",
-        ["All surfaces", "Hard", "Clay", "Grass"]
-    )
+        selected_year = analytics_filter("Year", ["All years"] + list(range(2020, 2027)))
+        selected_tournament = analytics_filter(
+            "Tournament",
+            ["All Grand Slams", "Australian Open", "Roland Garros", "Wimbledon", "US Open"],
+        )
+        selected_surface = analytics_filter(
+            "Court surface", ["All surfaces", "Hard", "Clay", "Grass"]
+        )
+        st.divider()
 
-    st.divider()
-    st.caption("🟢 Live Supabase database")
+    with st.expander("App location"):
+        st.code(str(Path(__file__).resolve().parent), language=None)
+
+if page == "Grand Slam Simulator":
+    render_simulator(run_query)
+    st.stop()
+
+st.info(
+    f"**Active filters** · Year **{selected_year}** · "
+    f"Tournament **{selected_tournament}** · Surface **{selected_surface}**"
+)
+
 # Build dynamic SQL filters
 conditions = []
 params = []
@@ -74,8 +89,8 @@ if selected_year != "All years":
     params.append(selected_year)
 
 if selected_tournament != "All Grand Slams":
-    conditions.append("g.tournament_name = %s")
-    params.append(selected_tournament)
+    conditions.append("LOWER(g.tournament_name) = %s")
+    params.append(selected_tournament.lower())
 
 if selected_surface != "All surfaces":
     conditions.append("LOWER(g.surface) = %s")
@@ -86,19 +101,7 @@ where_clause = ""
 if conditions:
     where_clause = "WHERE " + " AND ".join(conditions)
 
-# Connect to Supabase
-with psycopg.connect(
-    host=os.getenv("DB_HOST"),
-    port=os.getenv("DB_PORT"),
-    dbname=os.getenv("DB_NAME"),
-    user=os.getenv("DB_USER"),
-    password=os.getenv("DB_PASSWORD"),
-    sslmode="require"
-) as conn:
-
-    with conn.cursor() as cur:
-
-        cur.execute(f"""
+tournaments, matches, players, observations = run_query(f"""
             SELECT
                 COUNT(DISTINCT g.tournament_id),
                 COUNT(DISTINCT m.match_id),
@@ -110,9 +113,8 @@ with psycopg.connect(
             JOIN final_project.match_players mp
                 ON m.match_id = mp.match_id
             {where_clause};
-        """, params)
+        """, params).iloc[0]
 
-        tournaments, matches, players, observations = cur.fetchone()
 
 # Display database statistics
 col1, col2, col3, col4 = st.columns(4)
@@ -122,36 +124,18 @@ col2.metric("Matches", f"{matches:,}", border=True)
 col3.metric("Unique Players", f"{players:,}", border=True)
 col4.metric("Player Appearances", f"{observations:,}", border=True)
 
-st.success("Live connection to Supabase established.")
+st.caption("Live SQL · " + ("Supabase PostgreSQL" if HOSTED else "SQLite · project data through Roland Garros 2026"))
 
 st.caption(
     "2026 data includes the Australian Open and Roland Garros only."
 )
 
-# Reusable database query function
-def run_query(query, parameters=None):
-
-    with psycopg.connect(
-        host=os.getenv("DB_HOST"),
-        port=os.getenv("DB_PORT"),
-        dbname=os.getenv("DB_NAME"),
-        user=os.getenv("DB_USER"),
-        password=os.getenv("DB_PASSWORD"),
-        sslmode="require"
-    ) as conn:
-
-        with conn.cursor() as cur:
-            cur.execute(query, parameters)
-            rows = cur.fetchall()
-            columns = [col.name for col in cur.description]
-
-    return pd.DataFrame(rows, columns=columns)
-
-tab_height, tab_age, tab_hand, tab_ranking = st.tabs([
+tab_height, tab_age, tab_hand, tab_ranking, tab_comparison = st.tabs([
     "📏 Height",
     "📅 Age",
     "🎾 Handedness",
-    "🏆 Ranking"
+    "🏆 Ranking",
+    "Research comparisons"
 ])
 
 with tab_height:
@@ -607,6 +591,9 @@ with tab_ranking:
     else:
         st.info("No data available for the selected filters.")
 
+with tab_comparison:
+    render_research(run_query, where_clause, params)
+
 # Research conclusions
 st.divider()
 st.header("Research Findings")
@@ -675,6 +662,19 @@ with st.expander("Data Sources and Methodology"):
 
     **Scope:** Men's singles Grand Slam matches, 2020–2026.
 
+    **Sources by field.** The ATP match archive supplies results, tournament, surface,
+    age and ATP ranking. ATP player profiles supply height and handedness. Earlier
+    Grand Slam experience counts editions observed in the dataset from 2020 onward.
+
+    **Weight coverage.** The project matched 173 players to archived DataHub profiles
+    using unique normalized names and birth dates. These historical measurements may
+    predate the matches. Research comparisons shows coverage for the active selection.
+
+    [Archived ATP player profiles on DataHub](https://datahub.io/core/atp-world-tour-tennis-data)
+
+    **Simulator scope.** Match odds use ATP ranking, height, age and handedness.
+    Weight and experience are included in the research comparisons.
+
     **Database:** PostgreSQL hosted on Supabase.
 
     **Data preparation:** R.
@@ -687,6 +687,20 @@ with st.expander("Data Sources and Methodology"):
     **Win percentage:** Number of wins divided by
     player appearances, multiplied by 100.
     """)
+
+with st.expander("Database schema and example SQL"):
+    st.markdown("""
+    | Table | Grain and links |
+    | --- | --- |
+    | `grand_slams` | One row per edition. `tournament_id` links to its matches. |
+    | `matches` | One row per match. `match_id` links to its player appearances. |
+    | `match_players` | One player per match. `match_id` and `player_id` connect the result and player. |
+    | `players` | One row per player. `player_id` links to their match appearances. |
+
+    The query joins each appearance to its opponent to assign the ranking group.
+    The chart groups those rows and divides recorded wins by appearances.
+    """)
+    st.code(RESEARCH_QUERY.strip(), language="sql")
 
 st.divider()
 

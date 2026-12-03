@@ -1,0 +1,494 @@
+---
+title: "Combine_csv_data"
+author: "Lennert Lemahieu"
+date: "2026-11-24"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## R Markdown
+
+This is an R Markdown document. Markdown is a simple formatting syntax for authoring HTML, PDF, and MS Word documents. For more details on using R Markdown see <http://rmarkdown.rstudio.com>.
+
+When you click the **Knit** button a document will be generated that includes both content as well as the output of any embedded R code chunks within the document. You can embed an R code chunk like this:
+
+```{r cars}
+summary(cars)
+```
+
+## Including Plots
+
+You can also embed plots, for example:
+
+```{r pressure, echo=FALSE}
+plot(pressure)
+```
+
+Note that the `echo = FALSE` parameter was added to the code chunk to prevent printing of the R code that generated the plot.
+
+
+```{r}
+# 1. Load package
+library(dplyr)
+
+# 2. Select any ATP match CSV file
+selected_file <- file.choose()
+
+# Automatically identify the data folder
+data_folder <- dirname(selected_file)
+```
+
+```{r}
+# Check folder location
+data_folder
+```
+
+```{r}
+library(dplyr)
+
+# 1. Set data folder
+data_folder <- "data"
+
+# 2. Find all seven annual match datasets
+files <- list.files(
+  path = data_folder,
+  pattern = "^atp_matches_202[0-6]\\.csv$",
+  full.names = TRUE
+)
+
+# Check that all seven files are found
+files
+length(files)
+
+stopifnot(length(files) == 7)
+
+# 3. Combine all datasets
+all_matches <- bind_rows(
+  lapply(files, read.csv)
+)
+
+dim(all_matches)
+
+# 4. Filter Grand Slam matches
+grand_slam_matches <- all_matches %>%
+  filter(tourney_level == "G") %>%
+  mutate(year = substr(tourney_date, 1, 4))
+
+dim(grand_slam_matches)
+
+# 5. Number of matches per year
+grand_slam_matches %>%
+  count(year)
+
+# 6. Number of matches per tournament and year
+grand_slam_matches %>%
+  count(year, tourney_name)
+
+# 7. Check missing values
+grand_slam_matches %>%
+  summarise(
+    missing_winner_height = sum(is.na(winner_ht)),
+    missing_loser_height = sum(is.na(loser_ht)),
+
+    missing_winner_age = sum(is.na(winner_age)),
+    missing_loser_age = sum(is.na(loser_age)),
+
+    missing_winner_hand = sum(!winner_hand %in% c("R", "L")),
+    missing_loser_hand = sum(!loser_hand %in% c("R", "L"))
+  )
+
+# 8. View the combined dataset
+View(grand_slam_matches)
+```
+
+
+
+3. Next step — Prepare the data for Supabase
+We now need to transform our combined dataset into the four relational tables that already exist in your database.
+
+Before doing that, add the following sections to your R Markdown.
+
+```{r}
+names(grand_slam_matches)
+```
+
+
+```{r}
+atp_players <- read.csv(
+  file.path(data_folder, "atp_players.csv")
+)
+
+dim(atp_players)
+
+names(atp_players)
+
+head(atp_players)
+```
+
+
+```{r}
+new_matches <- grand_slam_matches %>%
+  filter(year != "2024")
+
+dim(new_matches)
+
+new_matches %>%
+  count(year)
+```
+
+```{r}
+grand_slam_matches %>%
+  filter(year == "2024") %>%
+  select(tourney_id, tourney_name, match_num) %>%
+  head(10)
+```
+
+
+Step 12 — Create the Grand Slams table
+Add the following code to your existing R Markdown file.
+```{r}
+grand_slams_new <- new_matches %>%
+  transmute(
+    tournament_id = tourney_id,
+    tournament_name = tourney_name,
+    surface = surface,
+    start_date = as.Date(
+      as.character(tourney_date),
+      format = "%Y%m%d"
+    )
+  ) %>%
+  distinct()
+
+dim(grand_slams_new)
+
+head(grand_slams_new)
+
+```
+
+Step 13 — Create the Matches table
+```{r}
+matches_new <- new_matches %>%
+  transmute(
+    match_id = paste(tourney_id, match_num, sep = "-"),
+    tournament_id = tourney_id,
+    round = round,
+    score = score
+  )
+
+dim(matches_new)
+
+head(matches_new)
+
+anyDuplicated(matches_new$match_id)
+```
+
+Next — Step 14: Create the Match Players table
+```{r}
+# Create winner records
+winners_new <- new_matches %>%
+  transmute(
+    match_id = paste(tourney_id, match_num, sep = "-"),
+    player_id = winner_id,
+    pre_match_ranking = winner_rank,
+    age = winner_age,
+    won = TRUE
+  )
+
+# Create loser records
+losers_new <- new_matches %>%
+  transmute(
+    match_id = paste(tourney_id, match_num, sep = "-"),
+    player_id = loser_id,
+    pre_match_ranking = loser_rank,
+    age = loser_age,
+    won = FALSE
+  )
+
+# Combine winners and losers
+match_players_new <- bind_rows(
+  winners_new,
+  losers_new
+)
+
+# Validate the table
+dim(match_players_new)
+
+head(match_players_new)
+
+table(match_players_new$won)
+
+# Check duplicate composite keys
+anyDuplicated(
+  match_players_new[c("match_id", "player_id")]
+)
+
+# Check missing values
+colSums(is.na(match_players_new))
+
+```
+
+Step 15 — Prepare the Players table
+```{r}
+# Identify all Grand Slam players from 2020-2026
+player_ids <- unique(c(
+  grand_slam_matches$winner_id,
+  grand_slam_matches$loser_id
+))
+
+# Create the players table
+players_all <- atp_players %>%
+  filter(player_id %in% player_ids) %>%
+  transmute(
+    player_id = player_id,
+    player_name = paste(name_first, name_last),
+    birth_date = as.Date(
+      as.character(dob),
+      format = "%Y%m%d"
+    ),
+    hand = ifelse(hand %in% c("R", "L"), hand, NA),
+    height_cm = height
+  )
+
+# Check dimensions
+dim(players_all)
+
+# Preview players
+head(players_all)
+
+# Check missing values
+colSums(is.na(players_all))
+
+# Check duplicate player IDs
+anyDuplicated(players_all$player_id)
+
+# Check whether any Grand Slam players are missing
+setdiff(player_ids, players_all$player_id)
+
+# Total number of unique Grand Slam players
+length(player_ids)
+
+```
+
+Step 16 — Recover missing player characteristics
+```{r}
+# Extract player characteristics from winner records
+winner_info <- grand_slam_matches %>%
+  transmute(
+    player_id = winner_id,
+    hand = winner_hand,
+    height_cm = winner_ht
+  )
+
+# Extract player characteristics from loser records
+loser_info <- grand_slam_matches %>%
+  transmute(
+    player_id = loser_id,
+    hand = loser_hand,
+    height_cm = loser_ht
+  )
+
+# Combine player information
+player_info <- bind_rows(
+  winner_info,
+  loser_info
+)
+
+# Find available characteristics for each player
+player_info <- player_info %>%
+  mutate(
+    hand = ifelse(hand %in% c("R", "L"), hand, NA)
+  ) %>%
+  group_by(player_id) %>%
+  summarise(
+    hand_match = first(na.omit(hand)),
+    height_match = first(na.omit(height_cm)),
+    .groups = "drop"
+  )
+
+# Fill missing values using match information
+players_all <- players_all %>%
+  left_join(player_info, by = "player_id") %>%
+  mutate(
+    hand = coalesce(hand, hand_match),
+    height_cm = coalesce(height_cm, height_match)
+  ) %>%
+  select(
+    player_id,
+    player_name,
+    birth_date,
+    hand,
+    height_cm
+  )
+
+# Check remaining missing values
+colSums(is.na(players_all))
+
+# Display players with missing characteristics
+players_all %>%
+  filter(is.na(hand) | is.na(height_cm))
+
+# Verify dimensions
+dim(players_all)
+
+```
+
+Step 19 — Exclude existing players in R
+```{r}
+existing_players <- read.csv(file.choose())
+
+```
+
+```{r}
+dim(existing_players)
+
+head(existing_players)
+
+names(existing_players)
+```
+
+
+```{r}
+# Verify existing player count
+stopifnot(nrow(existing_players) == 189)
+
+# Check existing player IDs
+setdiff(existing_players$player_id, players_all$player_id)
+
+# Keep only new players
+players_new <- players_all %>%
+  anti_join(existing_players, by = "player_id")
+
+# Validate
+dim(players_new)
+
+head(players_new)
+
+colSums(is.na(players_new))
+
+anyDuplicated(players_new$player_id)
+```
+
+Step 20 — Final validation before exporting
+```{r}
+# Check the number of rows in each table
+nrow(grand_slams_new)
+nrow(matches_new)
+nrow(players_new)
+nrow(match_players_new)
+
+# Check for missing player references
+setdiff(
+  match_players_new$player_id,
+  c(existing_players$player_id, players_new$player_id)
+)
+
+# Check for missing match references
+setdiff(
+  match_players_new$match_id,
+  matches_new$match_id
+)
+
+# Check for missing tournament references
+setdiff(
+  matches_new$tournament_id,
+  grand_slams_new$tournament_id
+)
+
+# Check that every match has exactly two players
+match_players_new %>%
+  count(match_id) %>%
+  filter(n != 2)
+
+# Check remaining missing player characteristics
+colSums(is.na(players_new))
+
+```
+
+Step 21 — Export the four CSV files
+```{r}
+# Verify expected table sizes and relationships
+stopifnot(
+  nrow(grand_slams_new) == 21,
+  nrow(matches_new) == 2667,
+  nrow(players_new) == 187,
+  nrow(match_players_new) == 5334,
+  all(match_players_new$player_id %in%
+        c(existing_players$player_id, players_new$player_id)),
+  all(match_players_new$match_id %in% matches_new$match_id),
+  all(matches_new$tournament_id %in% grand_slams_new$tournament_id)
+)
+
+# Create a separate export folder
+export_folder <- file.path(data_folder, "supabase_import")
+
+dir.create(export_folder, showWarnings = FALSE)
+
+# Export players
+write.csv(
+  players_new,
+  file.path(export_folder, "players_new.csv"),
+  row.names = FALSE,
+  na = ""
+)
+
+# Export Grand Slams
+write.csv(
+  grand_slams_new,
+  file.path(export_folder, "grand_slams_new.csv"),
+  row.names = FALSE,
+  na = ""
+)
+
+# Export matches
+write.csv(
+  matches_new,
+  file.path(export_folder, "matches_new.csv"),
+  row.names = FALSE,
+  na = ""
+)
+
+# Export match players
+write.csv(
+  match_players_new,
+  file.path(export_folder, "match_players_new.csv"),
+  row.names = FALSE,
+  na = ""
+)
+
+# Verify exported files
+list.files(export_folder)
+```
+
+
+```{r}
+shell.exec(export_folder)
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

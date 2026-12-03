@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,sans-serif;color:#192e29;background:#f7f6ee}
+header{padding:24px 28px;color:white;background:#164c40;border-bottom:5px solid #bfdf67}
+header small{color:#d5ecb8}h1,h2,h3,p{margin:0}h1,h2{font-family:Georgia,serif}h1{font-size:clamp(27px,5vw,42px)}h2{font-size:26px}
+main{padding:20px clamp(12px,3vw,30px)}nav,.controls,.pair,.line{display:flex;align-items:center;gap:6px}nav{flex-wrap:wrap;margin:12px 0}
+button,select{font:inherit;color:inherit}button{cursor:pointer;border:1px solid #bbc7b9;background:white;border-radius:6px}
+nav button,.controls button,select{padding:7px 10px}nav button[aria-pressed=true]{background:#164c40;color:white}
+button:focus-visible,select:focus-visible{outline:3px solid #69489b;outline-offset:2px}
+.controls{flex-wrap:wrap;justify-content:space-between;margin:14px 0}.controls select{background:white;border:1px solid #bbc7b9;border-radius:6px;max-width:100%}
+.bracket{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:36px;align-items:center}
+.branch{position:relative;display:grid;gap:8px;margin:7px 0}.branch:after{content:"";position:absolute;right:-18px;top:25%;bottom:25%;width:17px;border:solid #84998b;border-width:1px 1px 1px 0}
+.next{position:relative}.next:before{content:"";position:absolute;left:-18px;top:50%;width:18px;border-top:1px solid #84998b}
+.match{width:100%;padding:4px;text-align:left;box-shadow:0 2px 6px #19342b0d}.match[aria-pressed=true]{outline:2px solid #68418a}
+.line{padding:4px 8px;justify-content:space-between;font-size:14px}.line strong{font-size:12px;white-space:nowrap}.win{background:#e1eed4;border-radius:3px;font-weight:700}
+.muted,small{color:#54685e}.detail{background:white;border-top:4px solid #654386;border-radius:6px;margin-top:18px;padding:18px}
+.bar{display:flex;height:9px;border-radius:9px;overflow:hidden;background:#c9b4de;margin:6px 0}.bar span{background:#23715a}.pair{justify-content:space-between;font-weight:700}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;margin:9px 0}td,th{text-align:left;padding:8px 5px;border-bottom:1px solid #dce4da}th{color:#365648}td small{display:block}
+@media(max-width:600px){main,header{padding:12px}.bracket{column-gap:20px}.branch:after{right:-10px;width:9px}.next:before{left:-10px;width:10px}.line{font-size:12px;padding:3px}.line strong{font-size:10px}.detail{padding:10px}}
+header{background:linear-gradient(115deg,#123c37 5%,#246658 68%,#39776a);border-color:#d7c385}
+body{background:#f1f4ef}.bracket{grid-template-columns:repeat(var(--columns,3),minmax(176px,1fr));grid-template-rows:auto repeat(var(--slots,4),auto);gap:9px 25px;padding:13px 4px}
+.match{position:relative;padding:0;overflow:visible;border-radius:7px;background:#fff;border-color:#c9d3cd}
+.match small{display:block;padding:6px 9px;background:#edf2ee;text-align:left;border-radius:7px 7px 0 0;letter-spacing:.025em}
+.match .line{padding:7px 9px}.line+.line{border-top:1px solid #e3e8e2}
+.match.incoming:before,.match.outgoing:after{content:"";position:absolute;height:1px;background:#78958a;width:14px;top:50%}
+.match.incoming:before{left:-14px}.match.outgoing:after{right:-14px}
+.join{align-self:stretch;justify-self:end;margin:0 -14px 0 0;border-right:1px solid #78958a;pointer-events:none}
+.controls button:disabled{opacity:.35;cursor:default}.round-actions{display:flex;gap:6px}.bracket strong{font-size:15px}
+</style></head><body>
+<header><small id="surface"></small><h1 id="edition"></h1><p>Men’s singles draw</p></header>
+<main><nav id="rounds" aria-label="Rounds"></nav><div class="controls"><h2 id="heading"></h2><select id="section" aria-label="Draw section"></select></div>
+<div class="round-actions"><button id="prev">‹ Previous round</button><button id="next">Next round ›</button></div>
+<div class="scroll"><div class="bracket" id="bracket"></div></div><section class="detail" id="detail" aria-live="polite"></section></main>
+<script id="data" type="application/json">__DRAW_DATA__</script><script>
+const data=JSON.parse(document.getElementById('data').textContent);
+const get=id=>document.getElementById(id);
+function el(tag,text,cls){const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node}
+const pct=n=>(100*n).toFixed(1)+'%';
+let round=0, selected=0;
+get('surface').textContent=data.surface+' court';
+get('edition').textContent=data.edition;
+function choose(r,i){round=r;selected=i;render()}
+function card(r,i){
+ const m=data.rounds[r][i], b=el('button',undefined,'match');
+ b.setAttribute('aria-pressed',String(r===round&&i===selected));
+ b.title='Open match details';b.onclick=()=>choose(r,i);
+ b.append(el('small','Match '+(i+1)+' · Win chance'));
+ m.players.forEach((p,k)=>{const row=el('div',undefined,'line'+(k===m.winner?' win':''));
+ row.append(el('span',(p.rank?'#'+p.rank+'  ':'')+p.name),el('strong',(k===m.winner?'✓ ':'')+pct(k?1-m.p:m.p)));b.append(row)});
+ return b
+}
+function details(m){
+ const box=get('detail'), [a,b]=m.players, winner=m.players[m.winner];
+ box.replaceChildren(el('small','MATCH '+(selected+1)+' · '+data.labels[round]),el('h2',winner.name+(round===6?' wins the title':' advances')));
+ const lead=el('div',undefined,'pair');lead.append(el('span',a.name+' · '+pct(m.p)),el('span',pct(1-m.p)+' · '+b.name));
+ const bar=el('div',undefined,'bar'), fill=el('span');fill.style.width=pct(m.p);bar.append(fill);
+ box.append(el('p','Pre-match odds'),lead,bar);
+ const table=el('table'),head=el('tr');['Factor',a.name,b.name,'Odds adjustment'].forEach(t=>head.append(el('th',t)));table.append(head);
+ for(const f of m.factors){
+  const tr=el('tr');tr.append(el('th',f.name));
+  [f.left,f.right].forEach((g,k)=>{const rank=m.players[k].rank;
+   const td=el('td',g.group+(f.name==='Ranking'&&rank?' (#'+rank+')':''));
+   td.append(el('small',g.record?pct(g.record[0]/g.record[1])+' · '+g.record[0]+'/'+g.record[1]+' wins':'No group rate'));tr.append(td)});
+  tr.append(el('td',Math.abs(f.shift)<1e-12?'Even':'+'+(100*Math.abs(f.shift)).toFixed(2)+' pts · '+(f.shift>0?a.name:b.name)));table.append(tr)
+ }
+ const scroll=el('div',undefined,'scroll');scroll.append(table);box.append(scroll,el('small','Reference group · '+data.reference));
+ const winChance=m.winner?1-m.p:m.p;
+ box.append(el('p',winner.name+' won this replay with a '+pct(winChance)+' chance before the match.'));
+ if(round===6)box.append(el('p','Historical champion · '+data.actual))
+}
+function render(){
+ const nav=get('rounds');nav.replaceChildren();
+ data.labels.forEach((name,i)=>{const b=el('button',name);b.setAttribute('aria-pressed',String(i===round));b.onclick=()=>choose(i,0);nav.append(b)});
+ const size=data.rounds[round].length,start=Math.floor(selected/4)*4;
+ get('heading').textContent=data.labels[round];const picker=get('section');picker.replaceChildren();picker.hidden=size<=4;
+ for(let i=0;i<size;i+=4){const o=el('option','Matches '+(i+1)+'–'+Math.min(i+4,size)+' of '+size);o.value=i;o.selected=i===start;picker.append(o)}
+ picker.onchange=()=>choose(round,Number(picker.value));
+ const board=get('bracket');board.replaceChildren();
+ const slots=Math.min(4,size), columns=Math.min(3,7-round);
+ board.style.setProperty('--columns',columns); board.style.setProperty('--slots',slots);
+ get('prev').disabled=round===0; get('next').disabled=round===6;
+ get('prev').onclick=()=>choose(round-1,selected*2);
+ get('next').onclick=()=>choose(round+1,Math.floor(selected/2));
+ for(let c=0;c<columns;c++){
+   const step=2**c, heading=el('strong',data.labels[round+c]);
+   heading.style.gridArea='1 / '+(c+1);board.append(heading);
+   for(let j=0;j<slots;j+=step){
+     const node=card(round+c,(start+j)/step);
+     node.style.gridColumn=c+1;node.style.gridRow=(2+j)+' / span '+step;
+     if(c)node.classList.add('incoming');
+     if(c+1<columns)node.classList.add('outgoing');
+     board.append(node);
+     if(c+1<columns && j%(step*2)===0){
+       const join=el('div',undefined,'join');join.style.gridColumn=c+1;
+       join.style.gridRow=(2+j)+' / span '+(step*2);join.style.height='calc(50% + 4px)';
+       join.style.alignSelf='center';board.append(join)
+     }
+   }
+ }
+ details(data.rounds[round][selected])
+}
+render();
+</script></body></html>
